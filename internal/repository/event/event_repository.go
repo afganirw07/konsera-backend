@@ -92,6 +92,18 @@ func (r *EventRepository) Events(ctx context.Context) ([]*models.Event, error) {
 	}
 	return out, rows.Err()
 }
+func (r *EventRepository) OrganizerIDByUser(ctx context.Context, userID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := r.db.QueryRowContext(ctx, `SELECT id FROM organizers WHERE user_id=$1 AND deleted_at IS NULL`, userID).Scan(&id)
+	return id, err
+}
+
+func (r *EventRepository) EventOwnerUserID(ctx context.Context, eventID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := r.db.QueryRowContext(ctx, `SELECT o.user_id FROM events e JOIN organizers o ON o.id=e.organizer_id WHERE e.id=$1 AND e.deleted_at IS NULL`, eventID).Scan(&id)
+	return id, err
+}
+
 func (r *EventRepository) CreateEvent(ctx context.Context, x *models.Event) error {
 	y, e := scanEvent(r.db.QueryRowContext(ctx, "INSERT INTO events(organizer_id,venue_id,title,slug,description,poster_url,banner_url,terms_and_conditions,refund_policy) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING "+eventCols, x.OrganizerID, x.VenueID, x.Title, x.Slug, x.Description, x.PosterURL, x.BannerURL, x.TermsAndConditions, x.RefundPolicy))
 	if e != nil {

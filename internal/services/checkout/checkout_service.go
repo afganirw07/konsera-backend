@@ -165,6 +165,9 @@ func (s *Service) UpdateBooking(c context.Context, u, v string, q *dto.UpdateBoo
 	if q.Status == nil {
 		return nil, fmt.Errorf("status is required")
 	}
+	if *q.Status != "cancelled" {
+		return nil, fmt.Errorf("customers can only cancel their own booking")
+	}
 	return s.repo.UpdateBooking(c, a, b, *q.Status)
 }
 func (s *Service) DeleteBooking(c context.Context, u, v string) error {
@@ -243,16 +246,12 @@ func (s *Service) CreatePayment(c context.Context, u string, q *dto.CreatePaymen
 	e = s.repo.CreatePayment(c, user, x)
 	return x, e
 }
-func (s *Service) UpdatePayment(c context.Context, u, v string, q *dto.UpdatePaymentRequest) (*models.Payment, error) {
-	a, e := uid(u, "user_id")
+func (s *Service) UpdatePayment(c context.Context, v string, q *dto.UpdatePaymentRequest) (*models.Payment, error) {
+	id, e := uid(v, "payment_id")
 	if e != nil {
 		return nil, e
 	}
-	b, e := uid(v, "payment_id")
-	if e != nil {
-		return nil, e
-	}
-	return s.repo.UpdatePayment(c, a, b, q)
+	return s.repo.UpdatePayment(c, id, q)
 }
 func (s *Service) Refunds(c context.Context, u string) ([]*models.Refund, error) {
 	id, e := uid(u, "user_id")

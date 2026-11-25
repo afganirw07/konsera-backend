@@ -13,7 +13,7 @@ type UpdateCategoryRequest struct {
 	IconURL *string `json:"icon_url,omitempty"`
 }
 type CreateEventRequest struct {
-	OrganizerID        string   `json:"organizer_id" binding:"required"`
+	OrganizerID        string   `json:"organizer_id,omitempty"`
 	VenueID            string   `json:"venue_id" binding:"required"`
 	Title              string   `json:"title" binding:"required,max=250"`
 	Slug               string   `json:"slug" binding:"required,max=280"`

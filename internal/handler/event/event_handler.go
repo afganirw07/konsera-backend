@@ -5,8 +5,10 @@ import (
 	"errors"
 	dto "konsera-backend/internal/DTO/event"
 	"konsera-backend/internal/helpers"
+	appMiddleware "konsera-backend/internal/middleware"
 	service "konsera-backend/internal/services/event"
 	"konsera-backend/internal/services/imageupload"
+	"konsera-backend/internal/utils"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -17,16 +19,35 @@ type EventHandler struct{ s *service.EventService }
 func NewEventHandler(s *service.EventService) *EventHandler { return &EventHandler{s: s} }
 func fail(c *gin.Context, e error) {
 	st := 400
-	if errors.Is(e, sql.ErrNoRows) {
+	switch {
+	case errors.Is(e, sql.ErrNoRows):
 		st = 404
+	case errors.Is(e, service.ErrForbidden):
+		st = 403
 	}
 	helpers.Error(c, st, e.Error(), nil)
+}
+
+func actor(c *gin.Context) (string, bool) {
+	v, _ := c.Get(appMiddleware.ClaimsKey)
+	claims, _ := v.(*utils.JWTClaims)
+	if claims == nil {
+		return "", false
+	}
+	for _, role := range claims.Roles {
+		if role == "admin_event" || role == "super_admin" {
+			return claims.UserID, true
+		}
+	}
+	return claims.UserID, false
 }
 func uploadFail(c *gin.Context, e error) {
 	st := 500
 	switch {
 	case errors.Is(e, sql.ErrNoRows):
 		st = 404
+	case errors.Is(e, service.ErrForbidden):
+		st = 403
 	case errors.Is(e, imageupload.ErrInvalidImage):
 		st = 400
 	}
@@ -165,7 +186,8 @@ func (h *EventHandler) Create(c *gin.Context) {
 	if !bind(c, &q) {
 		return
 	}
-	x, e := h.s.Create(c, &q)
+	actorID, isAdmin := actor(c)
+	x, e := h.s.Create(c, actorID, isAdmin, &q)
 	if e != nil {
 		fail(c, e)
 		return
@@ -218,7 +240,8 @@ func (h *EventHandler) Update(c *gin.Context) {
 	if !bind(c, &q) {
 		return
 	}
-	x, e := h.s.Update(c, c.Param("event_id"), &q)
+	actorID, isAdmin := actor(c)
+	x, e := h.s.Update(c, actorID, isAdmin, c.Param("event_id"), &q)
 	if e != nil {
 		fail(c, e)
 		return
@@ -243,7 +266,8 @@ func (h *EventHandler) UploadEventImages(c *gin.Context) {
 		helpers.Error(c, 400, "poster or banner file is required", nil)
 		return
 	}
-	x, e := h.s.UploadEventImages(c, c.Param("event_id"), poster, banner)
+	actorID, isAdmin := actor(c)
+	x, e := h.s.UploadEventImages(c, actorID, isAdmin, c.Param("event_id"), poster, banner)
 	if e != nil {
 		uploadFail(c, e)
 		return
@@ -259,7 +283,8 @@ func (h *EventHandler) UploadEventImages(c *gin.Context) {
 // @Success 204 {object} helpers.APIResponse
 // @Router /events/{event_id} [delete]
 func (h *EventHandler) Delete(c *gin.Context) {
-	if e := h.s.Delete(c, c.Param("event_id")); e != nil {
+	actorID, isAdmin := actor(c)
+	if e := h.s.Delete(c, actorID, isAdmin, c.Param("event_id")); e != nil {
 		fail(c, e)
 		return
 	}

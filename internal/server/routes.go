@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"database/sql"
+	"log"
 
 	config "konsera-backend/internal/config"
 	database "konsera-backend/internal/database"
@@ -116,6 +118,7 @@ func New() (*Server, error) {
 	ticketSvc := ticketService.NewTicketService(ticketRepo)
 	ticketH := ticketHandler.NewTicketHandler(ticketSvc)
 	checkoutRepo := checkoutRepository.NewRepository(db.DB)
+	go runExpirySweep(checkoutRepo)
 	checkoutSvc := checkoutService.NewService(checkoutRepo, imageUploader, midtransClient)
 	checkoutH := checkoutHandler.NewHandler(checkoutSvc)
 	promoRepo := promoRepository.NewRepository(db.DB)
@@ -175,9 +178,9 @@ func New() (*Server, error) {
 		organizerGroup.POST("", appMiddleware.RequireRole("customer", "organizer", "admin_event", "super_admin"), organizerHandler.Create)
 		organizerGroup.GET("", organizerHandler.List)
 		organizerGroup.GET("/:organizer_id", organizerHandler.Get)
-		organizerGroup.PUT("/:organizer_id", appMiddleware.RequireRole("organizer", "admin_event", "super_admin"), organizerHandler.Update)
+		organizerGroup.PUT("/:organizer_id", appMiddleware.RequireRole("customer", "organizer", "admin_event", "super_admin"), organizerHandler.Update)
 		organizerGroup.DELETE("/:organizer_id", appMiddleware.RequireRole("organizer", "admin_event", "super_admin"), organizerHandler.Delete)
-		organizerGroup.POST("/:organizer_id/verifications", appMiddleware.RequireRole("organizer", "admin_event", "super_admin"), organizerHandler.CreateVerification)
+		organizerGroup.POST("/:organizer_id/verifications", appMiddleware.RequireRole("customer", "organizer", "admin_event", "super_admin"), organizerHandler.CreateVerification)
 		organizerGroup.GET("/:organizer_id/verifications", organizerHandler.ListVerifications)
 		organizerGroup.GET("/:organizer_id/verifications/:verification_id", organizerHandler.GetVerification)
 		organizerGroup.PUT("/:organizer_id/verifications/:verification_id", appMiddleware.RequireRole("admin_event", "super_admin"), organizerHandler.UpdateVerification)
@@ -402,4 +405,20 @@ func New() (*Server, error) {
 
 func (s *Server) Run() error {
 	return s.Router.Run(":8080")
+}
+
+func runExpirySweep(repo *checkoutRepository.Repository) {
+	expire := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := repo.ExpireStale(ctx); err != nil {
+			log.Printf("[Checkout] Failed to expire stale carts and bookings: %v", err)
+		}
+	}
+	expire()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		expire()
+	}
 }

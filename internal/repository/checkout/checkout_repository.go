@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"konsera-backend/internal/models"
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -131,15 +132,7 @@ func (r *Repository) Checkout(ctx context.Context, user, event uuid.UUID) (*mode
 		return nil, e
 	}
 	defer tx.Rollback()
-	var hold time.Time
-	if e = tx.QueryRowContext(ctx, `
-		SELECT MIN(c.held_until)
-		FROM carts c
-		JOIN ticket_tiers tt ON tt.id = c.ticket_tier_id
-		WHERE c.user_id = $1 AND c.held_until > NOW() AND tt.event_id = $2
-	`, user, event).Scan(&hold); e != nil {
-		return nil, e
-	}
+	hold := time.Now().Add(time.Hour)
 	row := tx.QueryRowContext(ctx, `INSERT INTO bookings(booking_code,user_id,event_id,status,hold_expires_at) VALUES(upper(substr(md5(random()::text),1,12)),$1,$2,'awaiting_payment',$3) RETURNING id,booking_code,user_id,event_id,status,subtotal_amount,discount_amount,platform_fee_amount,total_amount,promo_code_id,hold_expires_at,paid_at,cancelled_at,created_at,updated_at`, user, event, hold)
 	x, e := scanBooking(row)
 	if e != nil {
@@ -173,7 +166,13 @@ func (r *Repository) Checkout(ctx context.Context, user, event uuid.UUID) (*mode
 	if count == 0 {
 		return nil, fmt.Errorf("cart is empty")
 	}
-	_, e = tx.ExecContext(ctx, `UPDATE bookings SET subtotal_amount=$2,total_amount=$2 WHERE id=$1`, x.ID, subtotal)
+	rate, e := r.commissionRate(ctx, tx, event)
+	if e != nil {
+		return nil, e
+	}
+	platformFee := math.Round(subtotal*rate) / 100
+	total := subtotal + platformFee
+	_, e = tx.ExecContext(ctx, `UPDATE bookings SET subtotal_amount=$2,platform_fee_amount=$3,total_amount=$4 WHERE id=$1`, x.ID, subtotal, platformFee, total)
 	if e != nil {
 		return nil, e
 	}
@@ -181,11 +180,42 @@ func (r *Repository) Checkout(ctx context.Context, user, event uuid.UUID) (*mode
 		return nil, e
 	}
 	x.SubtotalAmount = subtotal
-	x.TotalAmount = subtotal
+	x.PlatformFeeAmount = platformFee
+	x.TotalAmount = total
 	if e = tx.Commit(); e != nil {
 		return nil, e
 	}
 	return x, nil
+}
+
+func (r *Repository) commissionRate(ctx context.Context, tx *sql.Tx, event uuid.UUID) (float64, error) {
+	var rate float64
+	e := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(
+			(SELECT o.commission_rate_override
+			 FROM events e
+			 JOIN organizers o ON o.id = e.organizer_id
+			 WHERE e.id = $1),
+			(SELECT cs.rate_percentage
+			 FROM commission_settings cs
+			 WHERE cs.scope = 'event' AND cs.scope_ref_id = $1
+			   AND cs.effective_from <= NOW() AND cs.deleted_at IS NULL
+			 ORDER BY cs.effective_from DESC LIMIT 1),
+			(SELECT cs.rate_percentage
+			 FROM commission_settings cs
+			 WHERE cs.scope = 'organizer'
+			   AND cs.scope_ref_id = (SELECT organizer_id FROM events WHERE id = $1)
+			   AND cs.effective_from <= NOW() AND cs.deleted_at IS NULL
+			 ORDER BY cs.effective_from DESC LIMIT 1),
+			(SELECT cs.rate_percentage
+			 FROM commission_settings cs
+			 WHERE cs.scope = 'global'
+			   AND cs.effective_from <= NOW() AND cs.deleted_at IS NULL
+			 ORDER BY cs.effective_from DESC LIMIT 1),
+			0
+		)
+	`, event).Scan(&rate)
+	return rate, e
 }
 func scanBooking(s interface{ Scan(...any) error }) (*models.Booking, error) {
 	x := &models.Booking{}
@@ -212,16 +242,48 @@ func (r *Repository) Booking(ctx context.Context, user, id uuid.UUID) (*models.B
 	return scanBooking(r.db.QueryRowContext(ctx, `SELECT id,booking_code,user_id,event_id,status,subtotal_amount,discount_amount,platform_fee_amount,total_amount,promo_code_id,hold_expires_at,paid_at,cancelled_at,created_at,updated_at FROM bookings WHERE user_id=$1 AND id=$2`, user, id))
 }
 func (r *Repository) UpdateBooking(ctx context.Context, user, id uuid.UUID, status string) (*models.Booking, error) {
-	return scanBooking(r.db.QueryRowContext(ctx, `UPDATE bookings SET status=$3 WHERE user_id=$1 AND id=$2 RETURNING id,booking_code,user_id,event_id,status,subtotal_amount,discount_amount,platform_fee_amount,total_amount,promo_code_id,hold_expires_at,paid_at,cancelled_at,created_at,updated_at`, user, id, status))
+	tx, e := r.db.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+
+	var current string
+	if e = tx.QueryRowContext(ctx, `SELECT status FROM bookings WHERE user_id=$1 AND id=$2 FOR UPDATE`, user, id).Scan(&current); e != nil {
+		return nil, e
+	}
+	if status == "cancelled" && (current == "pending" || current == "awaiting_payment") {
+		if e = releaseBookingHold(ctx, tx, id); e != nil {
+			return nil, e
+		}
+	}
+	x, e := scanBooking(tx.QueryRowContext(ctx, `UPDATE bookings SET status=$3,cancelled_at=CASE WHEN $3::booking_status='cancelled' THEN NOW() ELSE cancelled_at END WHERE user_id=$1 AND id=$2 RETURNING id,booking_code,user_id,event_id,status,subtotal_amount,discount_amount,platform_fee_amount,total_amount,promo_code_id,hold_expires_at,paid_at,cancelled_at,created_at,updated_at`, user, id, status))
+	if e != nil {
+		return nil, e
+	}
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return x, nil
 }
 func (r *Repository) DeleteBooking(ctx context.Context, user, id uuid.UUID) error {
-	res, e := r.db.ExecContext(ctx, `UPDATE bookings SET status='cancelled',cancelled_at=NOW() WHERE user_id=$1 AND id=$2`, user, id)
+	tx, e := r.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return sql.ErrNoRows
+	defer tx.Rollback()
+
+	var current string
+	if e = tx.QueryRowContext(ctx, `SELECT status FROM bookings WHERE user_id=$1 AND id=$2 FOR UPDATE`, user, id).Scan(&current); e != nil {
+		return e
 	}
-	return nil
+	if current == "pending" || current == "awaiting_payment" {
+		if e = releaseBookingHold(ctx, tx, id); e != nil {
+			return e
+		}
+	}
+	if _, e = tx.ExecContext(ctx, `UPDATE bookings SET status='cancelled',cancelled_at=NOW() WHERE user_id=$1 AND id=$2`, user, id); e != nil {
+		return e
+	}
+	return tx.Commit()
 }

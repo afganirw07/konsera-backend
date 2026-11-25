@@ -47,6 +47,20 @@ func (r *OrganizerRepository) GetByID(ctx context.Context, id uuid.UUID) (*model
 		`SELECT `+organizerColumns+` FROM organizers WHERE id = $1 AND deleted_at IS NULL`, id))
 }
 
+func (r *OrganizerRepository) GetByUserID(ctx context.Context, userID uuid.UUID) (*models.Organizer, error) {
+	return scanOrganizer(r.db.QueryRowContext(ctx,
+		`SELECT `+organizerColumns+` FROM organizers WHERE user_id = $1 AND deleted_at IS NULL`, userID))
+}
+
+func (r *OrganizerRepository) GrantRole(ctx context.Context, userID uuid.UUID, role string) error {
+	_, err := r.db.ExecContext(ctx, `
+		INSERT INTO user_roles (user_id, role_id)
+		SELECT $1, id FROM roles WHERE name = $2
+		ON CONFLICT (user_id, role_id) DO NOTHING
+	`, userID, role)
+	return err
+}
+
 func (r *OrganizerRepository) List(ctx context.Context) ([]*models.Organizer, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT `+organizerColumns+` FROM organizers WHERE deleted_at IS NULL ORDER BY created_at DESC`)

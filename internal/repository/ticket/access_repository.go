@@ -153,7 +153,7 @@ func (r *TicketRepository) CreateCheckIn(ctx context.Context, x *models.CheckIn)
 		result = "not_yet_open"
 	} else if now.After(gateClose) {
 		result = "closed"
-	} else if _, err = tx.ExecContext(ctx, `UPDATE tickets SET status='checked_in' WHERE id=$1 AND status='issued'`, x.TicketID); err != nil {
+	} else if _, err = tx.ExecContext(ctx, `UPDATE tickets SET status='checked_in' WHERE id=$1 AND status IN ('issued','transferred')`, x.TicketID); err != nil {
 		return err
 	}
 

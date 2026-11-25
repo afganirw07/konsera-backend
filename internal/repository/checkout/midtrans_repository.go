@@ -87,19 +87,15 @@ func (r *Repository) ApplyPaymentNotification(ctx context.Context, notification 
 		return nil, err
 	}
 
-	if currentStatus != notification.Status && (notification.Status == "expired" || notification.Status == "failed") {
-		if _, err = tx.ExecContext(ctx, `
-			UPDATE ticket_inventories ti
-			SET held_count=GREATEST(ti.held_count-bi.quantity,0), version=ti.version+1, updated_at=NOW()
-			FROM (
-				SELECT ticket_tier_id, event_session_id, SUM(quantity) AS quantity
-				FROM booking_items
-				WHERE booking_id=$1
-				GROUP BY ticket_tier_id, event_session_id
-			) bi
-			WHERE ti.ticket_tier_id=bi.ticket_tier_id
-			  AND ti.event_session_id=bi.event_session_id
-		`, bookingID); err != nil {
+	if currentStatus != notification.Status && (notification.Status == "expired" || notification.Status == "failed") &&
+		(currentStatus == "pending" || currentStatus == "processing") {
+		if err := releaseBookingHold(ctx, tx, bookingID); err != nil {
+			return nil, err
+		}
+	}
+
+	if currentStatus != notification.Status && notification.Status == "success" {
+		if err := issueTickets(ctx, tx, bookingID); err != nil {
 			return nil, err
 		}
 	}

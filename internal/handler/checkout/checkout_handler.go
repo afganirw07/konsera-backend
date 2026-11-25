@@ -247,7 +247,7 @@ func (h *Handler) UpdatePayment(c *gin.Context) {
 	if !bind(c, &q) {
 		return
 	}
-	x, e := h.s.UpdatePayment(c, userID(c), c.Param("payment_id"), &q)
+	x, e := h.s.UpdatePayment(c, c.Param("payment_id"), &q)
 	if e != nil {
 		fail(c, e)
 		return

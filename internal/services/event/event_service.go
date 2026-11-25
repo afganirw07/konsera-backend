@@ -2,6 +2,7 @@ package event
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	dto "konsera-backend/internal/DTO/event"
 	"konsera-backend/internal/models"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/google/uuid"
 )
+
+var ErrForbidden = errors.New("you do not have permission to access this resource")
 
 type EventService struct {
 	repo     *repo.EventRepository
@@ -78,8 +81,17 @@ func (s *EventService) DeleteCategory(c context.Context, v string) error {
 	}
 	return s.repo.DeleteCategory(c, x)
 }
-func (s *EventService) Create(c context.Context, q *dto.CreateEventRequest) (*models.Event, error) {
-	o, e := id(q.OrganizerID, "organizer_id")
+func (s *EventService) Create(c context.Context, actor string, isAdmin bool, q *dto.CreateEventRequest) (*models.Event, error) {
+	var o uuid.UUID
+	var e error
+	if isAdmin && q.OrganizerID != "" {
+		o, e = id(q.OrganizerID, "organizer_id")
+	} else {
+		var userID uuid.UUID
+		if userID, e = id(actor, "user_id"); e == nil {
+			o, e = s.repo.OrganizerIDByUser(c, userID)
+		}
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -106,10 +118,21 @@ func (s *EventService) Event(c context.Context, v string) (*models.Event, error)
 	}
 	return s.repo.Event(c, x)
 }
-func (s *EventService) Update(c context.Context, v string, q *dto.UpdateEventRequest) (*models.Event, error) {
+func (s *EventService) Update(c context.Context, actor string, isAdmin bool, v string, q *dto.UpdateEventRequest) (*models.Event, error) {
 	x, e := id(v, "event_id")
 	if e != nil {
 		return nil, e
+	}
+	if !isAdmin {
+		if e = s.ensureEventOwner(c, x, actor); e != nil {
+			return nil, e
+		}
+		if q.OrganizerID != nil {
+			return nil, fmt.Errorf("only admins can change organizer_id")
+		}
+		if q.Status != nil {
+			return nil, fmt.Errorf("only admins can change event status")
+		}
 	}
 	if q.OrganizerID != nil {
 		if _, e = id(*q.OrganizerID, "organizer_id"); e != nil {
@@ -130,10 +153,15 @@ func (s *EventService) Update(c context.Context, v string, q *dto.UpdateEventReq
 	}
 	return out, e
 }
-func (s *EventService) UploadEventImages(c context.Context, v string, poster, banner *multipart.FileHeader) (*models.Event, error) {
+func (s *EventService) UploadEventImages(c context.Context, actor string, isAdmin bool, v string, poster, banner *multipart.FileHeader) (*models.Event, error) {
 	x, e := id(v, "event_id")
 	if e != nil {
 		return nil, e
+	}
+	if !isAdmin {
+		if e = s.ensureEventOwner(c, x, actor); e != nil {
+			return nil, e
+		}
 	}
 	if poster == nil && banner == nil {
 		return nil, fmt.Errorf("poster or banner file is required")
@@ -157,12 +185,32 @@ func (s *EventService) UploadEventImages(c context.Context, v string, poster, ba
 
 	return s.repo.UpdateEventImages(c, x, posterURL, bannerURL)
 }
-func (s *EventService) Delete(c context.Context, v string) error {
+func (s *EventService) Delete(c context.Context, actor string, isAdmin bool, v string) error {
 	x, e := id(v, "event_id")
 	if e != nil {
 		return e
 	}
+	if !isAdmin {
+		if e = s.ensureEventOwner(c, x, actor); e != nil {
+			return e
+		}
+	}
 	return s.repo.DeleteEvent(c, x)
+}
+
+func (s *EventService) ensureEventOwner(ctx context.Context, eventID uuid.UUID, actor string) error {
+	userID, err := id(actor, "user_id")
+	if err != nil {
+		return err
+	}
+	owner, err := s.repo.EventOwnerUserID(ctx, eventID)
+	if err != nil {
+		return err
+	}
+	if owner != userID {
+		return ErrForbidden
+	}
+	return nil
 }
 func (s *EventService) CreateSession(c context.Context, ev string, q *dto.CreateSessionRequest) (*models.EventSession, error) {
 	eID, e := id(ev, "event_id")

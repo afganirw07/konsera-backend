@@ -3,14 +3,12 @@ package organizer
 import "time"
 
 type CreateOrganizerRequest struct {
-	UserID                 string  `json:"user_id" binding:"required"`
-	CompanyName            string  `json:"company_name" binding:"required,max=200"`
-	LegalEntityType        *string `json:"legal_entity_type,omitempty"`
-	TaxID                  *string `json:"tax_id,omitempty"`
-	BankAccountName        *string `json:"bank_account_name,omitempty"`
-	BankAccountNumber      *string `json:"bank_account_number,omitempty"`
-	BankName               *string `json:"bank_name,omitempty"`
-	CommissionRateOverride *float64 `json:"commission_rate_override,omitempty" binding:"omitempty,gte=0,lte=100"`
+	CompanyName       string  `json:"company_name" binding:"required,max=200"`
+	LegalEntityType   *string `json:"legal_entity_type,omitempty"`
+	TaxID             *string `json:"tax_id,omitempty"`
+	BankAccountName   *string `json:"bank_account_name,omitempty"`
+	BankAccountNumber *string `json:"bank_account_number,omitempty"`
+	BankName          *string `json:"bank_name,omitempty"`
 }
 
 type UpdateOrganizerRequest struct {
@@ -30,10 +28,10 @@ type CreateOrganizerVerificationRequest struct {
 }
 
 type UpdateOrganizerVerificationRequest struct {
-	DocumentType    *string `json:"document_type,omitempty" binding:"omitempty,max=50"`
-	DocumentURL     *string `json:"document_url,omitempty" binding:"omitempty,url"`
-	Status          *string `json:"status,omitempty" binding:"omitempty,oneof=pending in_review approved rejected"`
-	ReviewedBy      *string `json:"reviewed_by,omitempty"`
+	DocumentType    *string    `json:"document_type,omitempty" binding:"omitempty,max=50"`
+	DocumentURL     *string    `json:"document_url,omitempty" binding:"omitempty,url"`
+	Status          *string    `json:"status,omitempty" binding:"omitempty,oneof=pending in_review approved rejected"`
+	ReviewedBy      *string    `json:"reviewed_by,omitempty"`
 	ReviewedAt      *time.Time `json:"reviewed_at,omitempty"`
-	RejectionReason *string `json:"rejection_reason,omitempty"`
+	RejectionReason *string    `json:"rejection_reason,omitempty"`
 }

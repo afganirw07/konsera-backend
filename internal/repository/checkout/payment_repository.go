@@ -81,6 +81,32 @@ func (r *Repository) CreatePayment(ctx context.Context, user uuid.UUID, x *model
 		RETURNING id,booking_id,payment_method_id,provider_transaction_id,amount,status,expires_at,paid_at,created_at,updated_at
 	`, x.BookingID, x.PaymentMethodID, x.ExpiresAt, user).Scan(&x.ID, &x.BookingID, &x.PaymentMethodID, &x.ProviderTransactionID, &x.Amount, &x.Status, &x.ExpiresAt, &x.PaidAt, &x.CreatedAt, &x.UpdatedAt)
 }
-func (r *Repository) UpdatePayment(ctx context.Context, user, id uuid.UUID, q *checkout.UpdatePaymentRequest) (*models.Payment, error) {
-	return scanPayment(r.db.QueryRowContext(ctx, `UPDATE payments p SET status=COALESCE($3,status),provider_transaction_id=COALESCE($4,provider_transaction_id),paid_at=COALESCE($5,paid_at),updated_at=NOW() FROM bookings b WHERE p.booking_id=b.id AND b.user_id=$1 AND p.id=$2 RETURNING p.id,p.booking_id,p.payment_method_id,p.provider_transaction_id,p.amount,p.status,p.expires_at,p.paid_at,p.created_at,p.updated_at`, user, id, q.Status, q.ProviderTransactionID, q.PaidAt))
+func (r *Repository) UpdatePayment(ctx context.Context, id uuid.UUID, q *checkout.UpdatePaymentRequest) (*models.Payment, error) {
+	tx, e := r.db.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+
+	var bookingID uuid.UUID
+	var currentStatus string
+	if e = tx.QueryRowContext(ctx, `SELECT booking_id,status FROM payments WHERE id=$1 FOR UPDATE`, id).Scan(&bookingID, &currentStatus); e != nil {
+		return nil, e
+	}
+
+	updated, e := scanPayment(tx.QueryRowContext(ctx, `UPDATE payments SET status=COALESCE($2,status),provider_transaction_id=COALESCE($3,provider_transaction_id),paid_at=COALESCE($4,paid_at),updated_at=NOW() WHERE id=$1 RETURNING id,booking_id,payment_method_id,provider_transaction_id,amount,status,expires_at,paid_at,created_at,updated_at`, id, q.Status, q.ProviderTransactionID, q.PaidAt))
+	if e != nil {
+		return nil, e
+	}
+
+	if updated.Status == "success" && currentStatus != "success" {
+		if e = issueTickets(ctx, tx, bookingID); e != nil {
+			return nil, e
+		}
+	}
+
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return updated, nil
 }

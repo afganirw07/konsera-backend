@@ -5,7 +5,9 @@ import (
 	"errors"
 	dto "konsera-backend/internal/DTO/organizer"
 	"konsera-backend/internal/helpers"
+	appMiddleware "konsera-backend/internal/middleware"
 	service "konsera-backend/internal/services/organizer"
+	"konsera-backend/internal/utils"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -19,10 +21,27 @@ func NewOrganizerHandler(service *service.OrganizerService) *OrganizerHandler {
 
 func respondOrganizerError(c *gin.Context, err error) {
 	status := http.StatusBadRequest
-	if errors.Is(err, sql.ErrNoRows) || err.Error() == "organizer not found" {
+	switch {
+	case errors.Is(err, service.ErrForbidden):
+		status = http.StatusForbidden
+	case errors.Is(err, sql.ErrNoRows) || err.Error() == "organizer not found":
 		status = http.StatusNotFound
 	}
 	helpers.Error(c, status, err.Error(), nil)
+}
+
+func actor(c *gin.Context) (string, bool) {
+	v, _ := c.Get(appMiddleware.ClaimsKey)
+	claims, _ := v.(*utils.JWTClaims)
+	if claims == nil {
+		return "", false
+	}
+	for _, role := range claims.Roles {
+		if role == "admin_event" || role == "super_admin" {
+			return claims.UserID, true
+		}
+	}
+	return claims.UserID, false
 }
 
 // @Summary Create organizer
@@ -43,7 +62,8 @@ func (h *OrganizerHandler) Create(c *gin.Context) {
 		helpers.Error(c, 400, "Invalid request", err.Error())
 		return
 	}
-	result, err := h.service.Create(c, &req)
+	actorID, _ := actor(c)
+	result, err := h.service.Create(c, actorID, &req)
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -60,7 +80,8 @@ func (h *OrganizerHandler) Create(c *gin.Context) {
 // @Failure 401 {object} helpers.APIResponse
 // @Router /organizers [get]
 func (h *OrganizerHandler) List(c *gin.Context) {
-	result, err := h.service.List(c)
+	actorID, isAdmin := actor(c)
+	result, err := h.service.List(c, actorID, isAdmin)
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -78,7 +99,8 @@ func (h *OrganizerHandler) List(c *gin.Context) {
 // @Failure 404 {object} helpers.APIResponse
 // @Router /organizers/{organizer_id} [get]
 func (h *OrganizerHandler) Get(c *gin.Context) {
-	result, err := h.service.Get(c, c.Param("organizer_id"))
+	actorID, isAdmin := actor(c)
+	result, err := h.service.Get(c, actorID, isAdmin, c.Param("organizer_id"))
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -105,7 +127,8 @@ func (h *OrganizerHandler) Update(c *gin.Context) {
 		helpers.Error(c, 400, "Invalid request", err.Error())
 		return
 	}
-	result, err := h.service.Update(c, c.Param("organizer_id"), &req)
+	actorID, isAdmin := actor(c)
+	result, err := h.service.Update(c, actorID, isAdmin, c.Param("organizer_id"), &req)
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -124,7 +147,8 @@ func (h *OrganizerHandler) Update(c *gin.Context) {
 // @Failure 404 {object} helpers.APIResponse
 // @Router /organizers/{organizer_id} [delete]
 func (h *OrganizerHandler) Delete(c *gin.Context) {
-	if err := h.service.Delete(c, c.Param("organizer_id")); err != nil {
+	actorID, isAdmin := actor(c)
+	if err := h.service.Delete(c, actorID, isAdmin, c.Param("organizer_id")); err != nil {
 		respondOrganizerError(c, err)
 		return
 	}
@@ -150,7 +174,8 @@ func (h *OrganizerHandler) CreateVerification(c *gin.Context) {
 		helpers.Error(c, 400, "Invalid request", err.Error())
 		return
 	}
-	result, err := h.service.CreateVerification(c, c.Param("organizer_id"), &req)
+	actorID, isAdmin := actor(c)
+	result, err := h.service.CreateVerification(c, actorID, isAdmin, c.Param("organizer_id"), &req)
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -168,7 +193,8 @@ func (h *OrganizerHandler) CreateVerification(c *gin.Context) {
 // @Failure 404 {object} helpers.APIResponse
 // @Router /organizers/{organizer_id}/verifications [get]
 func (h *OrganizerHandler) ListVerifications(c *gin.Context) {
-	result, err := h.service.ListVerifications(c, c.Param("organizer_id"))
+	actorID, isAdmin := actor(c)
+	result, err := h.service.ListVerifications(c, actorID, isAdmin, c.Param("organizer_id"))
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -187,7 +213,8 @@ func (h *OrganizerHandler) ListVerifications(c *gin.Context) {
 // @Failure 404 {object} helpers.APIResponse
 // @Router /organizers/{organizer_id}/verifications/{verification_id} [get]
 func (h *OrganizerHandler) GetVerification(c *gin.Context) {
-	result, err := h.service.GetVerification(c, c.Param("organizer_id"), c.Param("verification_id"))
+	actorID, isAdmin := actor(c)
+	result, err := h.service.GetVerification(c, actorID, isAdmin, c.Param("organizer_id"), c.Param("verification_id"))
 	if err != nil {
 		respondOrganizerError(c, err)
 		return
@@ -235,7 +262,8 @@ func (h *OrganizerHandler) UpdateVerification(c *gin.Context) {
 // @Failure 404 {object} helpers.APIResponse
 // @Router /organizers/{organizer_id}/verifications/{verification_id} [delete]
 func (h *OrganizerHandler) DeleteVerification(c *gin.Context) {
-	if err := h.service.DeleteVerification(c, c.Param("organizer_id"), c.Param("verification_id")); err != nil {
+	actorID, isAdmin := actor(c)
+	if err := h.service.DeleteVerification(c, actorID, isAdmin, c.Param("organizer_id"), c.Param("verification_id")); err != nil {
 		respondOrganizerError(c, err)
 		return
 	}
